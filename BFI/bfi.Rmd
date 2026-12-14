@@ -32,6 +32,8 @@ library(FactoMineR)
 library(factoextra)
 library(psych)
 library(GPArotation)
+library(igraph)
+library(ggraph)
 conflict_prefer("select", "dplyr")
 conflict_prefer("filter", "dplyr")
 
@@ -89,7 +91,7 @@ data(bfi)
 ```{r}
 bfi |> summary()
 bfi |> complete.cases() |> sum()
-bfi |> decorated_dt()
+bfi |> head(20) |> decorated_dt()
 psycho.cols <- colnames(bfi)[1:25]
 demo.cols <- colnames(bfi)[26:28]
 ```
@@ -188,6 +190,8 @@ The item data were collected using a 6 point response scale: 1 Very Inaccurate 2
 bfi.keys
 ```
 
+2236 полных наблюдений из 2800. Для простоты, удалим неполные наблюдения, перед этим убедившись, что это не сильно изменит выборку, в смысле распределения демографических признаков. Сравнивать будем на глаз, по matrix plot.
+
 ```{r}
 ggpairs(bfi |> select(all_of(demo.cols)) |> 
             mutate(gender=factor(gender, levels=1:2, labels=c("male","female")),
@@ -217,6 +221,8 @@ ggpairs(bfi |> filter(complete.cases(bfi)) |> select(all_of(demo.cols)) |>
 ```
 
 ## Анализ главных компонент
+
+Далее будем анализировать психологические признаки. Для АГК добавим демографические признаки в качестве вспомогательных, чтобы проверить на неоднородность.
 
 ```{r}
 active.cols <- c(psycho.cols)  # , demo.cols
@@ -251,7 +257,9 @@ fviz_pca_var(res.pca, repel=TRUE, col.var = "black", axes=c(1,2))
 fviz_pca_var(res.pca, repel=TRUE, col.var = "black", axes=c(1,3))
 ```
 
+Признаки не делятся на факторы очевидным образом. Это объясняется их большим количеством.
 
+Построим биплот. 
 
 ```{r}
 fviz_pca_biplot(res.pca,
@@ -259,7 +267,15 @@ fviz_pca_biplot(res.pca,
                 col.var = "black",   # variables
                 col.ind = "cos2",
                 gradient.cols = c("#00AFBB", "#E7B800", "#FC4E07"))   # individuals
+```
 
+Очевидных аномалий не наблюдается.
+
+Покрасим индивиды в соответсвии с качественными признаками, для проверки на неоднородность.
+
+Образование: 1 --- школа, ..., 5 --- учёная степень.
+
+```{r}
 fviz_pca_biplot(res.pca,
                 geom.ind = "point",
                 col.var = "black",   # variables
@@ -267,14 +283,11 @@ fviz_pca_biplot(res.pca,
                 addEllipses = T, 
                 palette = "jco"
                 )   # individuals
+```
 
-fviz_pca_biplot(res.pca,
-                geom.ind = "point",
-                col.var = "black",   # variables
-                col.ind = bfi |> filter(complete.cases(bfi)) |> pull(gender) |> as.factor(),
-                addEllipses = F, 
-                palette = "jco"
-                )   # individuals
+Пол: 1 --- муж., 2 --- жен.
+
+```{r}
 fviz_pca_biplot(res.pca,
                 geom.ind = "point",
                 col.var = "black",   # variables
@@ -284,7 +297,35 @@ fviz_pca_biplot(res.pca,
                 )   # individuals
 ```
 
+Ни на одном из графиков неоднородностей не видно. Поэтому факторный панализ делаем по всей выборке (из полных наблюдений).
+
 ## Факторный анализ
+
+Попробуем нарисовать граф корреляционных плеяд. (Стою вручную, потому что готовой функции на момент написания не нашёл).
+
+```{r}
+# 1. Превращаем матрицу корреляций в граф (фильтруем по порогу)
+cor_matrix <- cor(bfi |> filter(complete.cases(bfi)) |> select(all_of(psycho.cols)))
+cor_matrix[abs(cor_matrix) < 0.25] <- 0
+g <- graph_from_adjacency_matrix(cor_matrix, mode = "undirected", weighted = TRUE, diag = FALSE)
+
+# 2. Рисуем через ggraph
+ggraph(g, layout = 'nicely') +
+  geom_edge_link(aes(width = weight^2, color = weight > 0), alpha = 0.6) +
+  # Задаем адекватный диапазон толщины линий (от тонких до жирных)
+  scale_edge_width(range = c(0.05, 5)) +
+  # Настраиваем цвета: синий для положительных, красный для отрицательных
+  scale_edge_color_manual(values = c("TRUE" = "steelblue", "FALSE" = "tomato")) +
+  # Оформление вершин
+  geom_node_point(size = 5, color = "gray40") +
+  geom_node_text(aes(label = name), repel = TRUE, fontface = "bold") +
+  theme_void() +
+  theme(legend.position = "none")
+```
+
+В отдельные плеяды выделились признаки соответсвующие N (нейротизм), C (добросовестность) и O (открытость опыту) кроме O4.
+
+Признаки из A (доброжелательность) и E (экстраверсия) смешались. Проявление этого эффекта будет видно в конце, в косоугольных вращениях.
 
 factanal(x, factors, data = NULL, covmat = NULL, n.obs = NA,
 
@@ -294,35 +335,88 @@ scores = c("none", "regression", "Bartlett"),
 
 rotation = "varimax", control = NULL, ...)
 
-```{r}
-res.none <- factanal(bfi |> filter(complete.cases(bfi)) |> select(all_of(psycho.cols)),
-         factors = 12,
-         rotation = "none")
-res.none
+Естественное предположение --- 5 факторов. Для начала попробуем 6 факторов.
 
-res.varimax <- factanal(bfi |> filter(complete.cases(bfi)) |> select(all_of(psycho.cols)),
-         factors = 12,
-         rotation = "varimax")
-res.varimax
+Без вращений.
+
+```{r}
+res.norot6 <- fa(bfi |> filter(complete.cases(bfi)) |> select(all_of(psycho.cols)),
+         nfactors = 6,
+         rotate = "none")
+res.norot6$loadings
+res.norot6$loadings |> corrplot(col = rev(COL2('RdBu')))
+#fa.plot(res.fa)
 ```
 
-```{r}
-res.none$loadings |> corrplot(col = rev(COL2('RdBu')))
-res.varimax$loadings |> corrplot(col = rev(COL2('RdBu')))
-```
+Факторные нагрузки. Слева признаки, справа факторы. Нагрузки меньше (по модулю) значения 0.3 (по умолчанию) не отображаются.
 
 ```{r}
-res.varimax6 <- factanal(bfi |> filter(complete.cases(bfi)) |> select(all_of(psycho.cols)),
-         factors = 6,
-         rotation = "varimax")
-res.varimax6
+fa.diagram(res.norot6)
+```
+
+Заметны две проблемы: пятому фактору соответствует только один признак (с точностью до...), шестой фактор лишний, ему не соответствует ни один признак.
+
+Используем вращение varimax.
+
+```{r}
+res.varimax6 <- fa(bfi |> filter(complete.cases(bfi)) |> select(all_of(psycho.cols)),
+         nfactors = 6,
+         rotate = "varimax")
+res.varimax6$loadings |> print(cut=0.3)
 res.varimax6$loadings |> corrplot(col = rev(COL2('RdBu')))
+
+#fa.plot(res.fa)
 ```
 
+Факторные нагрузки. Слева признаки, справа факторы. Нагрузки меньше значения 0.3 (по умолчанию) не отображаются. К каждому признаку он отображает стрелку только от фактора с большим значением нагрузки 
+
 ```{r}
-res.varimax5 <- factanal(bfi |> filter(complete.cases(bfi)) |> select(all_of(psycho.cols)),
-         factors = 5,
-         rotation = "varimax")
-res.varimax5
+fa.diagram(res.varimax6)
+```
+
+Пять групп признаков разбились соответственно по пяти факторам. Шестой фактор оказался лишним.
+
+Сократим число факторов до пяти, построим те же графики.
+
+```{r}
+res.varimax5 <- fa(bfi |> filter(complete.cases(bfi)) |> select(all_of(psycho.cols)),
+         nfactors = 5,
+         rotate = "varimax")
+res.varimax5$loadings |> print(cut=0.3)
 res.varimax5$loadings |> corrplot(col = rev(COL2('RdBu')))
 ```
+
+Подобрать такое значение cut, чтобы в 5 факторах было по 5 ненулевых значений не получится :(
+
+```{r}
+fa.diagram(res.varimax5, cut=0.3)
+```
+ 
+Если относить каждый признак к одному фактору, то они в точности разделятся по факторам, в соответствии с группами.
+
+Модель явно не нормальная (признаки дискретны), поэтому BIC не применим. Но посмотрим на него всё равно. Чем меньше BIC --- тем лучше
+
+```{r}
+res.varimax5$BIC
+res.varimax6$BIC
+```
+
+Согласно BIC надо выбирать 6 факторов, хотя это явно не соответствует результатам и не интерпретируется. Оставляем 5 факторов.
+
+Наконец, попробуем косоугольные вращения. 
+
+Порядок вывода: корреляционная матрица полученных факторов, нагрузки, нагрузки в виде corrplot.
+ 
+```{r}
+res.oblimin5 <- fa(bfi |> filter(complete.cases(bfi)) |> select(all_of(psycho.cols)),
+         nfactors = 5,
+         rotate = "oblimin")
+res.oblimin5$Phi
+res.oblimin5$loadings |> print(cut=0.3)
+res.oblimin5$loadings |> corrplot(col = rev(COL2('RdBu')))
+```
+ 
+Самая сильная корреляция --- -0.33, между факторами условно соответствующим E (экстраверсия) и A (доброжелательность).
+ 
+В матрице факторных нагрузок стало больше (условно) нулевых значений, хотя и не значительно.
+ 

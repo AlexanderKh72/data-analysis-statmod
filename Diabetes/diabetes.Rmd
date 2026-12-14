@@ -1,0 +1,464 @@
+---
+title: "diabetes"
+author: "Alexander Khramov"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+library(dplyr, tidyr)
+library(learningtower)
+library(ggplot2)
+library(GGally)
+library(glmnet)  # for ridge regression
+library(psych)   # for function tr() to compute trace of a matrix
+library(nortest)
+library(car)
+library(moments)
+library(MASS)
+library(corrplot)
+library(lm.beta)
+library(ellipse)
+library(conflicted)
+library(DT)
+library(patchwork)
+library(caret)
+library(readxl)
+library(FactoMineR)
+library(factoextra)
+library(psych)
+library(GPArotation)
+library(igraph)
+library(ggraph)
+library(candisc)
+library(ROCR)
+library(ClusterR)
+library(mclust)
+conflict_prefer("select", "dplyr")
+conflict_prefer("filter", "dplyr")
+
+decorated_dt <- function(data, digits = 3) {
+  num_cols <- which(sapply(data, is.numeric))
+  names(num_cols) <- NULL
+  
+  datatable(data, 
+            options = list(
+              scrollX = TRUE,
+              columnDefs = list(
+                list(
+                  targets = num_cols,  # R indices are automatically handled by DT wrapper
+                  render = JS(sprintf(
+                    "function(data, type, row) {
+                       // Check for missing / null values
+                       if (data === null || typeof data === 'undefined' || Number.isNaN(data)) {
+                         // For sorting and filtering, return null so DataTables handles it as missing
+                         if (type === 'sort' || type === 'type') {
+                           return null;
+                         }
+                         return 'NA';
+                       }
+                       
+                       // For sorting, return the raw numeric value to ensure correct numerical order
+                       if (type === 'sort' || type === 'type') {
+                         return data;
+                       }
+                       
+                       // For display: keep integers as-is, format floats with specified digits
+                       if (Number.isInteger(data)) {
+                         return data;
+                       }
+                       return data.toFixed(%d);
+                    }", digits
+                  ))
+                )
+              )
+            ))
+}
+```
+
+```{r}
+diabetes <- read.csv("pima-indians-diabetes.csv", header=TRUE) |>
+    mutate(class=(class=="tested_positive")) |>
+    mutate(across(all_of(c("plas", "pres", "skin", "insu", "mass")), ~ na_if(.x, 0)))
+```
+
+preg	Number of pregnancies	Numerical
+
+plas	Plasma glucose concentration (2 hours oral glucose tolerance test)	Numerical
+
+pres	Diastolic blood pressure (mm Hg)	Numerical
+
+skin	Triceps skin fold thickness (mm)	Numerical
+
+insu	2-Hour serum insulin (mu U/ml)	Numerical
+
+mass	Body mass index (kg/m^2)	Numerical
+
+pedi	Diabetes pedigree function (genetic risk score)	Numerical
+
+age     Age in years	Numerical
+
+class	Target variable: tested_positive or tested_negative (diabetes onset within 5 years)	Categorical
+
+
+
+preg (Количество беременностей) — сколько раз женщина была беременна.
+
+plas (Уровень глюкозы в плазме) — концентрация сахара в крови через 2 часа после специального теста на толерантность к глюкозе (когда выпивают сладкий раствор). Это ключевой показатель того, как организм справляется с сахаром.
+
+pres (Диастолическое давление) — «нижнее» артериальное давление в миллиметрах ртутного столба.
+
+skin (Толщина кожной складки) — толщина складки кожи на трицепсе (на задней части плеча) в миллиметрах. Используется для оценки общего количества жира в организме.
+
+insu (Уровень инсулина) — количество гормона инсулина в крови через 2 часа после теста. Инсулин — это гормон, который помогает организму перерабатывать сахар.
+
+mass (Индекс массы тела, ИМТ) — числовой показатель, который рассчитывается по соотношению роста и веса. Показывает, есть ли у человека избыточный вес или ожирение.
+
+pedi (Генетическая предрасположенность) — индекс семейной истории диабета. Оценивает, насколько высок риск заболеть из-за наследственности (если диабет был у родителей или близких родственников).
+
+age (Возраст) — возраст женщины в годах.
+
+class (Целевая переменная / Диагноз) — главный результат, который нужно предсказать: развился ли у женщины диабет в течение следующих 5 лет (tested_positive) или нет (tested_negative).
+
+```{r}
+diabetes |> summary()
+diabetes |> complete.cases() |> sum()
+diabetes |> head(20) |> decorated_dt()
+```
+
+```{r eval=FALSE, message=FALSE, warning=FALSE, include=FALSE}
+ggpairs(diabetes,
+    lower = list(continuous = "points", discrete = "count", combo = "box_no_facet"), 
+    upper = list(continuous = "points", discrete = "facetbar", combo = "facethist"),       
+    diag = list(continuous = wrap("barDiag", bins = 15)))
+```
+
+392 полных наблюдений из 768. Посмотрим на matrix plot для всех наблюдений (кроме одного с подозрительным значением skin) и только для полных наблюдений. Сравним ``на глаз'' совпадение распределений этих выборок.
+
+```{r message=F, warning=F}
+ggpairs(diabetes |> filter(skin < 99),
+    lower = list(continuous = "points", discrete = "count", combo = "box_no_facet"), 
+    upper = list(continuous = "points", discrete = "facetbar", combo = "facethist"),       
+    diag = list(continuous = wrap("barDiag", bins = 15)))
+
+ggpairs(diabetes |> filter(complete.cases(diabetes)),
+    lower = list(continuous = "points", discrete = "count", combo = "box_no_facet"), 
+    upper = list(continuous = "points", discrete = "facetbar", combo = "facethist"),       
+    diag = list(continuous = wrap("barDiag", bins = 15)))
+```
+
+Серьёзных отличий не наблюдается, поэтому для простоты оставим только полные наблюдения.
+
+Прологорифмируем признаки insu, pedi, age и mass, сравним гистограммы.
+
+```{r message=F, warning=F}
+ggpairs(diabetes |> 
+            filter(complete.cases(diabetes)) |> 
+            mutate(insu=log(insu),
+                   pedi=log(pedi),
+                   age=log(age),
+                   mass=log(mass)),
+    lower = list(continuous = "points", discrete = "count", combo = "box_no_facet"), 
+    upper = list(continuous = "points", discrete = "facetbar", combo = "facethist"),       
+    diag = list(continuous = wrap("barDiag", bins = 15)))
+```
+
+Признак age не стал более похожим на нормально-распределённый, поэтому его логарифмировать не будем.
+
+Отметим, что все остальные (кроме age и дискретного preg) признаки в целом похожи на имеющие нормальное распределение. 
+
+```{r}
+diabetes.log <- diabetes |> 
+            filter(complete.cases(diabetes)) |> 
+            mutate(insu.log=log(insu),
+                   mass.log=log(mass),
+                   pedi.log=log(pedi),
+                   .after=skin) |>
+    select(-insu, -pedi, -mass)
+
+(diabetes.log$class |> sum()) / (diabetes.log |> nrow())
+
+(diabetes$class |> sum()) / (diabetes |> nrow())
+```
+
+Индивиды в выборке --- женщины, обращавшиеся к врачу. Разумно предполагать, что новые поступающие индивиды будут тоже женщинами, обращающимися к врачу. Поэтому априорные вероятности оставим равными доле в выборке, предполагая, что она отражает реальное положение дел.
+Дополнительно отметим, что эта доля примерно совпадает во всей выборке и в выборке из полных наблюдений.
+
+Визуальный анализ при помощи АГК.
+
+```{r}
+res.pca <- PCA(diabetes.log, quali.sup="class", graph=F, ncp=8)
+fviz_eig(res.pca, addlabels = TRUE)
+res.pca.var <- get_pca_var(res.pca)
+#res.pca.var$coord^2 |> rowSums()
+t(t(res.pca.var$coord) / sqrt(get_eigenvalue(res.pca)[,"eigenvalue"]))
+fviz_pca_var(res.pca, repel=TRUE, col.var = "black", axes=c(1,2))
+fviz_pca_biplot(res.pca,
+                geom.ind = "point",
+                col.var = "black",   # variables
+                col.ind = diabetes.log |> pull(class),
+                addEllipses = T, 
+                palette = "jco"
+                ) 
+```
+
+Первые две ГК компоненты неплохо описывают большинство признаков.
+
+На биплоте отмечено значение классов. В плоскости первых двух ГК видно, что классы расположены по разному. Можно обратить внимание, что судя по форме и наклону эллипсов, вообще говоря, модель для LDA не выполняется (ковариационные матрицы не совпадают).
+
+# Классификация
+
+## LDA
+
+lda(x, grouping, prior = proportions, tol = 1.0e-4,
+    method, CV = FALSE, nu, ...)
+
+```{r}
+lda.diabet <- lda(class ~ ., diabetes.log)
+
+lda.diabet
+lda.pred <- predict(lda.diabet, diabetes.log)$class 
+diabet.actual <- diabetes.log$class
+lda.result <- table(diabet.actual, lda.pred)
+lda.result
+# accuracy
+(lda.result |> diag() |> sum()) / (lda.result |> sum())
+```
+
+Один набор коэффициентов --- коэффициенты уравнения разделяющей гиперплоскости.
+
+Leave One Out кросс-валидация.
+
+```{r}
+# LOO
+lda.pred.loo <- lda(class ~ ., diabetes.log, CV=TRUE)$class
+lda.result.loo <- table(diabet.actual, lda.pred.loo)
+lda.result.loo
+(lda.result.loo |> diag() |> sum()) / (lda.result.loo |> sum())
+```
+
+Точность уменьшилась незначительно.
+
+По биплоту в АГК было ясно, что между классами наверняка есть значимое отличие. Но MANOVA нужно для канонического дискриминантного анализа, поэтому заодно проверим различие по критериям (напомним, что, судя по matrix plot, признаки похожи на нормальные).
+
+```{r}
+full.manova <- manova(cbind(preg, plas, pres, skin, insu.log, mass.log, pedi.log, age) ~
+                          class, data=diabetes.log)
+tests <- c("Wilks", "Pillai", "Hotelling-Lawley", "Roy")
+
+mv <- lapply(tests, function(t) summary(full.manova, test=t)$stats[1,])
+mv
+```
+
+Для двух классов все предложенные критерии совпадают. Гипотезу об отсутствии отличия отвергают.
+
+Каноническая переменная одна, так как класса только два.
+
+Первое --- коэффициенты линейной комбинации, из которой получается переменная.
+
+Второе --- факторные нагрузки, корреляции с исходными признаками (pooled, с учётом классов).
+
+```{r}
+result.candisc <- candisc(full.manova, term="class")
+coef(result.candisc, type="std")
+result.candisc$structure
+```
+
+Признаки достаточно сильно коррелируют, поэтому интерпретировать новую переменную может быть разумнее по структурным коэффициентам.
+
+Например здесь, для признака отвечающего за инсулин коэффициент л.к. оказался нулевым, хотя он достаточно сильно коррелирует с канонической переменной (что логично, он должен достаточно сильно влиять на заболевание диабетом).
+
+```{r}
+pc <- res.pca$ind$coord[,2]
+cs <- result.candisc$scores
+
+plot_dat <- data.frame(
+  PC2 = pc,
+  Can1 = cs[["Can1"]],
+  class = cs[["class"]]
+)
+
+vars <- intersect(rownames(res.pca$var$cor), rownames(result.candisc$structure))
+
+arrow_scale <- 5
+vectors <- data.frame(
+  feature = vars,
+  x = arrow_scale * result.candisc$structure[vars, "Can1"],
+  y = arrow_scale * res.pca$var$cor[vars, 2]
+)
+
+ggplot(plot_dat, aes(x = Can1, y = PC2, colour = class)) +
+    stat_ellipse(
+    aes(group = class),
+    type = "norm",
+    level = 0.95,
+    linewidth = 0.9
+  ) +
+  geom_segment(
+    data = vectors,
+    aes(x = 0, y = 0, xend = x, yend = y),
+    inherit.aes = FALSE,
+    colour = "grey20",
+    linewidth = 0.7,
+    arrow = grid::arrow(length = grid::unit(2.5, "mm"), type = "closed")
+  ) +
+  geom_text(
+    data = vectors,
+    aes(x = 1.1 * x, y = 1.1 * y, label = feature),
+    inherit.aes = FALSE,
+    colour = "grey20",
+    size = 3.5
+  ) +
+  geom_point(size = 2.5, alpha = 0.8) +
+  labs(
+    y = sprintf("2-ая ГК"),
+    x = "Каноническая переменная",
+    colour = "Класс"
+  ) +
+  theme_minimal()
+```
+
+Построим графмк индивидов в плоскости канонической переменной и второй ГК (если выбрать первую ГК, то точки будут расположены близко к прямой y=x). Координаты стрелок --- соответствующие факторные нагрузки (корреляции, хотя для ГК и канонической переменной это ``разные'' корреляции).
+
+```{r}
+lda.pred <- predict(lda.diabet, diabetes.log)
+pred.full <- ROCR::prediction(lda.pred$posterior[, "TRUE"] |> as.numeric(), diabet.actual |> as.numeric())
+roc.full <- performance(pred.full, "tpr", "fpr")
+auc.full <- performance(pred.full, "auc")@y.values[[1]]
+
+lda.pred.loo <- predict(lda.diabet, diabetes.log, CV=T)
+pred.cv <- ROCR::prediction(lda.pred.loo$posterior[, "TRUE"], diabet.actual |> as.numeric())
+roc.cv <- performance(pred.cv, "tpr", "fpr")
+auc.cv <- performance(pred.cv, "auc")@y.values[[1]]
+
+plot(roc.full, col="black", lty=1, lwd=2,
+     xlab="FPR", ylab="TPR")
+plot(roc.cv, add=T, col="black", lty=2, lwd=2)
+abline(0, 1, lty=3, col="grey50")
+legend("bottomright", bty="n", cex=0.85,
+       legend = c(sprintf("Ordinary: AUC = %.4f", auc.full),
+                  sprintf("LOO: AUC = %.4f", auc.cv)),
+       col="black", lty=c(1,2), lwd=2)
+```
+
+ROC-кривая. Для полного классификатора и LOOCV кривые совпали.
+
+## QDA
+
+Проведём квадратичный дискриминантный анализ.
+
+qda(x, grouping, prior = proportions, tol = 1.0e-4,
+    method, CV = FALSE, nu, ...)
+
+```{r}
+qda.diabet <- qda(class ~ ., diabetes.log)
+
+qda.diabet
+qda.pred <- predict(qda.diabet, diabetes.log)$class 
+diabet.actual <- diabetes.log$class
+qda.result <- table(diabet.actual, qda.pred)
+qda.result
+# accuracy
+(qda.result |> diag() |> sum()) / (qda.result |> sum())
+```
+```{r}
+# LOO
+qda.pred.loo <- qda(class ~ ., diabetes.log, CV=TRUE)$class
+qda.result.loo <- table(diabet.actual, qda.pred.loo)
+qda.result.loo
+(qda.result.loo |> diag() |> sum()) / (qda.result.loo |> sum())
+```
+Напомним, точность для LDA (без и с кросс-валидацией) --- 0.78.
+
+Точность для QDA с CV незначительно больше, чем у LDA. При этом можно убедиться в меньшей устойчивости QDA: точность после CV уменьшилась значительнее, чем в LDA.
+
+# Кластеризация
+
+Проведём кластеризацию индивидов (в основном ориентируемся на два кластера).
+
+## kmeans++
+
+Кластеризация kmeans с выбором начальных центров.
+
+```{r}
+set.seed(42)
+km_pp <- ClusterR::KMeans_rcpp(
+  data = diabetes.log |> select(-class),
+  clusters = 2,
+  initializer = "kmeans++",
+  num_init = 25
+)
+```
+
+Визуализируем результаты кластеризации в тех же осях (каноническая переменная и вторая ГК).
+
+```{r}
+plot_dat <- data.frame(
+  PC2 = pc,
+  Can1 = cs[["Can1"]],
+  class = km_pp$cluster
+)
+
+ggplot(plot_dat, aes(x = Can1, y = PC2, colour = class)) +
+    stat_ellipse(
+    aes(group = class),
+    type = "norm",
+    level = 0.95,
+    linewidth = 0.9
+  ) +
+  geom_segment(
+    data = vectors,
+    aes(x = 0, y = 0, xend = x, yend = y),
+    inherit.aes = FALSE,
+    colour = "grey20",
+    linewidth = 0.7,
+    arrow = grid::arrow(length = grid::unit(2.5, "mm"), type = "closed")
+  ) +
+  geom_text(
+    data = vectors,
+    aes(x = 1.1 * x, y = 1.1 * y, label = feature),
+    inherit.aes = FALSE,
+    colour = "grey20",
+    size = 3.5
+  ) +
+  geom_point(size = 2.5, alpha = 0.8) +
+  labs(
+    y = sprintf("2-ая ГК"),
+    x = "Каноническая переменная",
+    colour = "Кластер"
+  ) +
+  theme_minimal()
+```
+
+Визуально разбиениение похоже на классы, где кластер 1 --- здоровые, кластер 2 --- больные.
+
+Интерпретируем эту кластеризацию, как классификацию.
+
+```{r}
+kmeans_pp.pred <- (km_pp$cluster == 2)
+kmeans_pp.result <- table(diabet.actual, kmeans_pp.pred)
+kmeans_pp.result
+(kmeans_pp.result |> diag() |> sum()) / (kmeans_pp.result |> sum())
+```
+
+Результат (на удивление для меня) по точности весьма близок к LDA.
+
+## Model based
+
+Разделение смеси нормальных распределений. 
+
+```{r}
+model_based <- Mclust(data = diabetes.log |> select(-class),
+                      G=2:6)
+
+plot(model_based, what = "BIC")
+```
+
+лучше всего VVE. По пикселям можно понять, что после 3 BIC убывает. Выбираем 2.
+
+
+
+
+
