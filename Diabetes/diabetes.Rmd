@@ -36,6 +36,7 @@ library(candisc)
 library(ROCR)
 library(ClusterR)
 library(mclust)
+library(kernlab)
 conflict_prefer("select", "dplyr")
 conflict_prefer("filter", "dplyr")
 
@@ -76,9 +77,45 @@ decorated_dt <- function(data, digits = 3) {
               )
             ))
 }
+
+plot_canonical_pc2 <- function(can1, pc2, groups, arrows, colour_label = "Кластер",
+                               title = NULL) {
+  plot_dat <- data.frame(Can1 = can1, PC2 = pc2, group = groups)
+
+  ggplot(plot_dat, aes(x = Can1, y = PC2, colour = group)) +
+    stat_ellipse(
+      aes(group = group),
+      type = "norm",
+      level = 0.95,
+      linewidth = 0.9
+    ) +
+    geom_segment(
+      data = arrows,
+      aes(x = 0, y = 0, xend = x, yend = y),
+      inherit.aes = FALSE,
+      colour = "grey20",
+      linewidth = 0.7,
+      arrow = grid::arrow(length = grid::unit(2.5, "mm"), type = "closed")
+    ) +
+    geom_text(
+      data = arrows,
+      aes(x = 1.1 * x, y = 1.1 * y, label = feature),
+      inherit.aes = FALSE,
+      colour = "grey20",
+      size = 3.5
+    ) +
+    geom_point(size = 2.5, alpha = 0.8) +
+    labs(
+      title = title,
+      x = "Каноническая переменная",
+      y = "2-ая ГК",
+      colour = colour_label
+    ) +
+    theme_minimal()
+}
 ```
 
-```{r}
+```{r load-data}
 diabetes <- read.csv("pima-indians-diabetes.csv", header=TRUE) |>
     mutate(class=(class=="tested_positive")) |>
     mutate(across(all_of(c("plas", "pres", "skin", "insu", "mass")), ~ na_if(.x, 0)))
@@ -122,22 +159,22 @@ age (Возраст) — возраст женщины в годах.
 
 class (Целевая переменная / Диагноз) — главный результат, который нужно предсказать: развился ли у женщины диабет в течение следующих 5 лет (tested_positive) или нет (tested_negative).
 
-```{r}
+```{r data-summary}
 diabetes |> summary()
 diabetes |> complete.cases() |> sum()
 diabetes |> head(20) |> decorated_dt()
 ```
 
-```{r eval=FALSE, message=FALSE, warning=FALSE, include=FALSE}
+```{r pairs-all, eval=FALSE, message=FALSE, warning=FALSE, include=FALSE}
 ggpairs(diabetes,
     lower = list(continuous = "points", discrete = "count", combo = "box_no_facet"), 
     upper = list(continuous = "points", discrete = "facetbar", combo = "facethist"),       
     diag = list(continuous = wrap("barDiag", bins = 15)))
 ```
 
-392 полных наблюдений из 768. Посмотрим на matrix plot для всех наблюдений (кроме одного с подозрительным значением skin) и только для полных наблюдений. Сравним ``на глаз'' совпадение распределений этих выборок.
+392 полных наблюдений из 768. Посмотрим на matrix plot для всех наблюдений (кроме одного с подозрительным значением skin) и только для полных наблюдений. Сравним "на глаз" совпадение распределений этих выборок.
 
-```{r message=F, warning=F}
+```{r pairs-complete, message=F, warning=F}
 ggpairs(diabetes |> filter(skin < 99),
     lower = list(continuous = "points", discrete = "count", combo = "box_no_facet"), 
     upper = list(continuous = "points", discrete = "facetbar", combo = "facethist"),       
@@ -153,7 +190,7 @@ ggpairs(diabetes |> filter(complete.cases(diabetes)),
 
 Прологорифмируем признаки insu, pedi, age и mass, сравним гистограммы.
 
-```{r message=F, warning=F}
+```{r pairs-log, message=F, warning=F}
 ggpairs(diabetes |> 
             filter(complete.cases(diabetes)) |> 
             mutate(insu=log(insu),
@@ -165,11 +202,11 @@ ggpairs(diabetes |>
     diag = list(continuous = wrap("barDiag", bins = 15)))
 ```
 
-Признак age не стал более похожим на нормально-распределённый, поэтому его логарифмировать не будем.
+Признак age не стал более похожим на нормально распределённый, поэтому его логарифмировать не будем.
 
 Отметим, что все остальные (кроме age и дискретного preg) признаки в целом похожи на имеющие нормальное распределение. 
 
-```{r}
+```{r log-data}
 diabetes.log <- diabetes |> 
             filter(complete.cases(diabetes)) |> 
             mutate(insu.log=log(insu),
@@ -188,9 +225,9 @@ diabetes.log <- diabetes |>
 
 Визуальный анализ при помощи АГК.
 
-```{r}
-res.pca <- PCA(diabetes.log, quali.sup="class", graph=F, ncp=8)
-fviz_eig(res.pca, addlabels = TRUE)
+```{r pca}
+res.pca <- PCA(diabetes.log, quali.sup="class", graph=F, ncp=2)
+#fviz_eig(res.pca, addlabels = TRUE)
 res.pca.var <- get_pca_var(res.pca)
 #res.pca.var$coord^2 |> rowSums()
 t(t(res.pca.var$coord) / sqrt(get_eigenvalue(res.pca)[,"eigenvalue"]))
@@ -215,7 +252,7 @@ fviz_pca_biplot(res.pca,
 lda(x, grouping, prior = proportions, tol = 1.0e-4,
     method, CV = FALSE, nu, ...)
 
-```{r}
+```{r lda}
 lda.diabet <- lda(class ~ ., diabetes.log)
 
 lda.diabet
@@ -231,7 +268,7 @@ lda.result
 
 Leave One Out кросс-валидация.
 
-```{r}
+```{r lda-loo}
 # LOO
 lda.pred.loo <- lda(class ~ ., diabetes.log, CV=TRUE)$class
 lda.result.loo <- table(diabet.actual, lda.pred.loo)
@@ -243,7 +280,7 @@ lda.result.loo
 
 По биплоту в АГК было ясно, что между классами наверняка есть значимое отличие. Но MANOVA нужно для канонического дискриминантного анализа, поэтому заодно проверим различие по критериям (напомним, что, судя по matrix plot, признаки похожи на нормальные).
 
-```{r}
+```{r manova}
 full.manova <- manova(cbind(preg, plas, pres, skin, insu.log, mass.log, pedi.log, age) ~
                           class, data=diabetes.log)
 tests <- c("Wilks", "Pillai", "Hotelling-Lawley", "Roy")
@@ -260,7 +297,7 @@ mv
 
 Второе --- факторные нагрузки, корреляции с исходными признаками (pooled, с учётом классов).
 
-```{r}
+```{r candisc}
 result.candisc <- candisc(full.manova, term="class")
 coef(result.candisc, type="std")
 result.candisc$structure
@@ -270,59 +307,25 @@ result.candisc$structure
 
 Например здесь, для признака отвечающего за инсулин коэффициент л.к. оказался нулевым, хотя он достаточно сильно коррелирует с канонической переменной (что логично, он должен достаточно сильно влиять на заболевание диабетом).
 
-```{r}
+```{r canon-plot}
 pc <- res.pca$ind$coord[,2]
 cs <- result.candisc$scores
-
-plot_dat <- data.frame(
-  PC2 = pc,
-  Can1 = cs[["Can1"]],
-  class = cs[["class"]]
-)
 
 vars <- intersect(rownames(res.pca$var$cor), rownames(result.candisc$structure))
 
 arrow_scale <- 5
-vectors <- data.frame(
+arrows <- data.frame(
   feature = vars,
   x = arrow_scale * result.candisc$structure[vars, "Can1"],
   y = arrow_scale * res.pca$var$cor[vars, 2]
 )
 
-ggplot(plot_dat, aes(x = Can1, y = PC2, colour = class)) +
-    stat_ellipse(
-    aes(group = class),
-    type = "norm",
-    level = 0.95,
-    linewidth = 0.9
-  ) +
-  geom_segment(
-    data = vectors,
-    aes(x = 0, y = 0, xend = x, yend = y),
-    inherit.aes = FALSE,
-    colour = "grey20",
-    linewidth = 0.7,
-    arrow = grid::arrow(length = grid::unit(2.5, "mm"), type = "closed")
-  ) +
-  geom_text(
-    data = vectors,
-    aes(x = 1.1 * x, y = 1.1 * y, label = feature),
-    inherit.aes = FALSE,
-    colour = "grey20",
-    size = 3.5
-  ) +
-  geom_point(size = 2.5, alpha = 0.8) +
-  labs(
-    y = sprintf("2-ая ГК"),
-    x = "Каноническая переменная",
-    colour = "Класс"
-  ) +
-  theme_minimal()
+plot_canonical_pc2(cs[["Can1"]], pc, cs[["class"]], arrows, colour_label = "Класс")
 ```
 
-Построим графмк индивидов в плоскости канонической переменной и второй ГК (если выбрать первую ГК, то точки будут расположены близко к прямой y=x). Координаты стрелок --- соответствующие факторные нагрузки (корреляции, хотя для ГК и канонической переменной это ``разные'' корреляции).
+Построим графмк индивидов в плоскости канонической переменной и второй ГК (если выбрать первую ГК, то точки будут расположены близко к прямой y=x). Координаты стрелок --- соответствующие факторные нагрузки (корреляции, хотя для ГК и канонической переменной это "разные" корреляции).
 
-```{r}
+```{r lda-roc}
 lda.pred <- predict(lda.diabet, diabetes.log)
 pred.full <- ROCR::prediction(lda.pred$posterior[, "TRUE"] |> as.numeric(), diabet.actual |> as.numeric())
 roc.full <- performance(pred.full, "tpr", "fpr")
@@ -352,7 +355,7 @@ ROC-кривая. Для полного классификатора и LOOCV к
 qda(x, grouping, prior = proportions, tol = 1.0e-4,
     method, CV = FALSE, nu, ...)
 
-```{r}
+```{r qda}
 qda.diabet <- qda(class ~ ., diabetes.log)
 
 qda.diabet
@@ -363,7 +366,7 @@ qda.result
 # accuracy
 (qda.result |> diag() |> sum()) / (qda.result |> sum())
 ```
-```{r}
+```{r qda-loo}
 # LOO
 qda.pred.loo <- qda(class ~ ., diabetes.log, CV=TRUE)$class
 qda.result.loo <- table(diabet.actual, qda.pred.loo)
@@ -382,7 +385,7 @@ qda.result.loo
 
 Кластеризация kmeans с выбором начальных центров.
 
-```{r}
+```{r kmeans}
 set.seed(42)
 km_pp <- ClusterR::KMeans_rcpp(
   data = diabetes.log |> select(-class),
@@ -394,49 +397,15 @@ km_pp <- ClusterR::KMeans_rcpp(
 
 Визуализируем результаты кластеризации в тех же осях (каноническая переменная и вторая ГК).
 
-```{r}
-plot_dat <- data.frame(
-  PC2 = pc,
-  Can1 = cs[["Can1"]],
-  class = km_pp$cluster
-)
-
-ggplot(plot_dat, aes(x = Can1, y = PC2, colour = class)) +
-    stat_ellipse(
-    aes(group = class),
-    type = "norm",
-    level = 0.95,
-    linewidth = 0.9
-  ) +
-  geom_segment(
-    data = vectors,
-    aes(x = 0, y = 0, xend = x, yend = y),
-    inherit.aes = FALSE,
-    colour = "grey20",
-    linewidth = 0.7,
-    arrow = grid::arrow(length = grid::unit(2.5, "mm"), type = "closed")
-  ) +
-  geom_text(
-    data = vectors,
-    aes(x = 1.1 * x, y = 1.1 * y, label = feature),
-    inherit.aes = FALSE,
-    colour = "grey20",
-    size = 3.5
-  ) +
-  geom_point(size = 2.5, alpha = 0.8) +
-  labs(
-    y = sprintf("2-ая ГК"),
-    x = "Каноническая переменная",
-    colour = "Кластер"
-  ) +
-  theme_minimal()
+```{r clust_visual}
+plot_canonical_pc2(cs[["Can1"]], pc, km_pp$cluster, arrows)
 ```
 
 Визуально разбиениение похоже на классы, где кластер 1 --- здоровые, кластер 2 --- больные.
 
 Интерпретируем эту кластеризацию, как классификацию.
 
-```{r}
+```{r kmeans-acc}
 kmeans_pp.pred <- (km_pp$cluster == 2)
 kmeans_pp.result <- table(diabet.actual, kmeans_pp.pred)
 kmeans_pp.result
@@ -449,16 +418,173 @@ kmeans_pp.result
 
 Разделение смеси нормальных распределений. 
 
-```{r}
-model_based <- Mclust(data = diabetes.log |> select(-class),
-                      G=2:6)
+```{r mclust-bic}
+model_based.all <- Mclust(data = diabetes.log |> select(-class))
 
-plot(model_based, what = "BIC")
+plot(model_based.all, what = "BIC")
+model_based.all$G
+model_based.all$modelName
 ```
 
-лучше всего VVE. По пикселям можно понять, что после 3 BIC убывает. Выбираем 2.
+Самое высокое значение BIC у ковариационной модели VVE (разные размер и форма, одинаковая ориентация) и 3 кластеров. 
 
+Будем интерпретировать 2 кластера, а на 3 только посмотрим.
 
+```{r mclust-fit}
+model_based2 <- Mclust(data = diabetes.log |> select(-class),
+                      G=2, moodelNames="VVE")
+model_based3 <- Mclust(data = diabetes.log |> select(-class),
+                      G=3, moodelNames="VVE")
 
+plot_canonical_pc2(cs[["Can1"]], pc, model_based2$classification, arrows)
+plot_canonical_pc2(cs[["Can1"]], pc, model_based3$classification, arrows)
+```
 
+Сравним настоящее разбиение на классы и model-based кластеризацию
 
+```{r mclust-plot}
+plot_canonical_pc2(cs[["Can1"]], pc, diabet.actual, arrows)
+plot_canonical_pc2(cs[["Can1"]], pc, model_based2$classification, arrows)
+```
+
+Кластер 1 скорее соответствует "здоровым", кластер 2 --- "больным".
+
+Сравним результаты.
+
+```{r mclust-acc}
+model_based.pred <- (model_based2$classification == 2)
+model_based.result <- table(diabet.actual, model_based.pred)
+model_based.result
+(model_based.result |> diag() |> sum()) / (model_based.result |> sum())
+```
+
+Результат (в смысле accuracy) оказался заметно хуже чем у LDA и kmeans.
+
+## Агломеративная кластеризация
+
+Пробуем иерархическую агломеративную кластеризацию.
+
+Стандартизируем данные, в качестве расстояния между объектами выбираем евклидово.
+
+В качестве межкластерного расстояния попробуем comlete и single linkage и расстояние Уорда.
+
+```{r hclust}
+diabetes.log.scaled <- diabetes.log |> select(-class) |> scale()
+diabetes.log.dist <- dist(diabetes.log.scaled, method = "euclidean")
+
+hc.ward <- hclust(diabetes.log.dist, method = "ward.D2")
+hc.single <- hclust(diabetes.log.dist, method = "single")
+hc.complete <- hclust(diabetes.log.dist, method = "complete")
+```
+
+Построим дендрограммы. Прямоугольниками выделено разбиение на два кластера.
+
+```{r dendrograms}
+plot(hc.ward, labels = FALSE, hang = -1,
+     main = "Дендрограмма — расстояние Уорда",
+     xlab = "Наблюдения", ylab = "Высота слияния", sub = "")
+rect.hclust(hc.ward, k = 2, border = c("steelblue", "tomato"))
+
+plot(hc.complete, labels = FALSE, hang = -1,
+     main = "Дендрограмма — complete linkage",
+     xlab = "Наблюдения", ylab = "Высота слияния", sub = "")
+rect.hclust(hc.complete, k = 2, border = c("steelblue", "tomato"))
+
+plot(hc.single, labels = FALSE, hang = -1,
+     main = "Дендрограмма — single linkage",
+     xlab = "Наблюдения", ylab = "Высота слияния", sub = "")
+rect.hclust(hc.single, k = 2, border = c("steelblue", "tomato"))
+```
+
+По дендрограмме для расстояния Уорда можно было бы определить 3 кластера. Complete linkage больше указывает на два кластера.
+
+По single linkage сложно что-нибудь сказать. Более того, в результате в один кластер попали все наблюдения, кроме одного, которое выделилось в отдельный кластер. 
+
+Как обычно, визуализируем результаты кластеризации.
+
+```{r hclust-plot}
+plot_canonical_pc2(cs[["Can1"]], pc, cutree(hc.ward, k = 2), arrows, title="Ward")
+plot_canonical_pc2(cs[["Can1"]], pc, cutree(hc.complete, k = 2), arrows, title="Complete")
+```
+
+```{r ward-acc}
+agglomerative.ward.pred <- (cutree(hc.ward, k = 2) == 2)
+agglomerative.ward.result <- table(diabet.actual, agglomerative.ward.pred)
+agglomerative.ward.result
+(agglomerative.ward.result |> diag() |> sum()) / (agglomerative.ward.result |> sum())
+```
+```{r complete-acc}
+agglomerative.complete.pred <- (cutree(hc.complete, k = 2) == 2)
+agglomerative.complete.result <- table(diabet.actual, agglomerative.complete.pred)
+agglomerative.complete.result
+(agglomerative.complete.result |> diag() |> sum()) / (agglomerative.complete.result |> sum())
+```
+
+Метод Уорда, как метод классификации, с точки зрения accuracy, дал результат хуже, чем model-based. Complete linkage --- близкий результат.
+
+## Спектральная кластеризация
+
+```{r spectral}
+spectral_clust <- specc(
+  diabetes.log.scaled,
+  centers = 2,
+  kernel = "rbfdot",
+  kpar = "automatic"
+)
+```
+
+```{r spectral-matrix, eval=FALSE, include=FALSE}
+# X — та же матрица, которую передавали в specc()
+W <- kernlab::kernelMatrix(spectral_clust@kernelf, 
+                           diabetes.log.scaled)
+diag(W) <- 0
+
+# Нормированная матрица сходства
+d <- 1 / sqrt(rowSums(W))
+L <- diag(1, nrow(W)) - diag(d) %*% W %*% diag(d)
+
+# Два собственных вектора для двух кластеров
+eig <- eigen(L, symmetric = TRUE)
+U <- eig$vectors[, ncol(eig$vectors):(ncol(eig$vectors)-1), drop = FALSE]
+rev(eig$values)[1:2]  # собственные значения
+head(U)          # элементы собственных векторов
+
+# Координаты, которые specc() передаёт в k-means
+Z <- U / sqrt(rowSums(U^2))
+```
+
+```{r spectral-plot}
+plot_canonical_pc2(cs[["Can1"]], pc, spectral_clust@.Data, arrows, title="Spectral")
+```
+
+```{r spectral-acc}
+spectral.pred <- (spectral_clust@.Data == 1)
+spectral.result <- table(diabet.actual, spectral.pred)
+spectral.result
+(spectral.result |> diag() |> sum()) / (spectral.result |> sum())
+```
+
+# Сравнение accuracy
+
+```{r accuracy-summary}
+confusion_tables <- list(
+  "LDA (без LOO)" = lda.result,
+  "LDA (LOO)" = lda.result.loo,
+  "QDA (без LOO)" = qda.result,
+  "QDA (LOO)" = qda.result.loo,
+  "k-means++" = kmeans_pp.result,
+  "Model-based (2 кластера)" = model_based.result,
+  "Аггломеративная (Ward)" = agglomerative.ward.result,
+  "Аггломеративная (Complete linkage)" = agglomerative.complete.result,
+  "Спектральная кластеризация" = spectral.result
+)
+
+accuracy_comparison <- data.frame(
+  method = names(confusion_tables),
+  accuracy = vapply(confusion_tables, function(x) sum(diag(x)) / sum(x), numeric(1)),
+  row.names = NULL
+) |>
+  arrange(desc(accuracy))
+
+knitr::kable(accuracy_comparison, col.names = c("Метод", "Accuracy"), digits = 3)
+```
