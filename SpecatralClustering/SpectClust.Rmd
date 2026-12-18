@@ -72,7 +72,8 @@ km <- kmeans(U, centers=nclust, nstart=25)
 # Проекция всех шести координат на плоскость
 # То есть в качестве осей рассмотрим такие линейные комбинации новых признаков U
 phi <- pi * (0:(nclust-1)) / nclust
-plot(U %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, pch=16)
+plot(U %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, pch=16, main="Изначальные U")
+plot((U / rowSums(U^2)) %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, main="Нормированные U на окружности")
 plot(cat.plot, col=km$cluster)
 ```
 
@@ -102,7 +103,8 @@ km <- kmeans(U, centers=nclust, nstart=25)
 # Проекция всех шести координат на плоскость
 # То есть в качестве осей рассмотрим такие линейные комбинации новых признаков U
 phi <- pi * (0:(nclust-1)) / nclust
-plot(U %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, pch=16)
+plot(U %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, pch=16, main="Изначальные U")
+plot((U / rowSums(U^2)) %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, main="Нормированные U на окружности")
 plot(cat.plot, col=km$cluster)
 ```
 
@@ -132,8 +134,20 @@ km <- kmeans(U, centers=nclust, nstart=25)
 # Проекция всех шести координат на плоскость
 # То есть в качестве осей рассмотрим такие линейные комбинации новых признаков U
 phi <- pi * (0:(nclust-1)) / nclust
-plot(U %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, pch=16)
+```
+
+```{r}
+plot(U %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, pch=16, main="Изначальные U")
+plot((U / rowSums(U^2)) %*% cbind(c(0,1,0,0,0,0), c(0,0,1,0,0,0)), asp=1, col=km$cluster, main="Нормированные U на окружности")
 plot(cat.plot, col=km$cluster)
+```
+
+Попробуем вместо kmeans исользовать single linkage кластеризацию.
+
+```{r}
+hc.single <- hclust(U |> dist(method="euclidean"), method = "single")
+plot((U / rowSums(U^2)) %*% cbind(c(0,1,0,0,0,0), c(0,0,1,0,0,0)), asp=1, col=cutree(hc.single, k = 6), main="Нормированные U на окружности")
+plot(cat.plot, col=cutree(hc.single, k = 6))
 ```
 
 Скачок после 6ого числа всё ещё есть, но kmeans уже отрабатывает хуже. Правый глаз слился с усами, зато разделились уши.
