@@ -1,0 +1,158 @@
+---
+title: "Спекотральная кластеризация"
+author: "Alexander Khramov"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(kernlab)
+```
+
+```{r}
+cat.plot <- read.csv("cat6.csv")
+nrow(cat.plot)
+plot(cat.plot)
+```
+
+Сперва выберем в качестве "ядра" функцию, обнуляющую расстояние между точками большее 0.7.
+
+Найдём матрицу смежности $W$, лапласиан $L$, его собстверрные числа и вектора.
+
+```{r cat-spectral}
+nclust <- 6
+r <- 0.7
+W <- kernlab::kernelMatrix(function(x, y) as.numeric(sum((x-y)^2) < r^2),
+                           cat.plot |> as.matrix())
+diag(W) <- 0
+
+L <- diag(rowSums(W)) - W
+
+eig <- eigen(L, symmetric = TRUE)
+rev(eig$values)[1:(nclust+2)]  
+n <- ncol(eig$vectors)
+U <- eig$vectors[, n:(n-nclust+1)]
+
+plot(rev(eig$values)[1:(nclust+5)])
+
+set.seed(42)
+km <- kmeans(U, centers=nclust, nstart=25)
+
+# Проекция всех шести координат на плоскость
+# То есть в качестве осей рассмотрим такие линейные комбинации новых признаков U
+phi <- pi * (0:(nclust-1)) / nclust
+plot(U %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster)
+plot(cat.plot, col=km$cluster)
+```
+
+У лапласиана 6 нулевых собственных чисел, проекции данных на пространство $\mathcal{L}(\{U_i\}_{i=1}^6)$ сливаются в шесть точек. График точно разделился на 6 частей.
+
+Теперь рассмотрим гауссовское ядро с различным значением "дисперсии". Начнём с 0.35.
+
+```{r cat-spectral-h035}
+nclust <- 6
+h <- 0.35
+W <- kernlab::kernelMatrix(function(x, y) exp(-sum((x-y)^2) / (2*h^2)),
+                           cat.plot |> as.matrix())
+diag(W) <- 0
+
+L <- diag(rowSums(W)) - W
+
+eig <- eigen(L, symmetric = TRUE)
+rev(eig$values)[1:(nclust+3)]  
+n <- ncol(eig$vectors)
+U <- eig$vectors[, n:(n-nclust+1)]
+
+plot(rev(eig$values)[1:(nclust+5)])
+
+set.seed(42)
+km <- kmeans(U, centers=nclust, nstart=25)
+
+# Проекция всех шести координат на плоскость
+# То есть в качестве осей рассмотрим такие линейные комбинации новых признаков U
+phi <- pi * (0:(nclust-1)) / nclust
+plot(U %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, pch=16)
+plot(cat.plot, col=km$cluster)
+```
+
+После 6-ого с.ч. наблюдается скачок. В пространстве $\mathcal{L}(\{U_i\}_{i=1}^6)$ расхождение точек почти не заметно (а точнее в той плоскости, на которую мы проектируем). С кластеризацией проблем нет.
+
+Увеличим $h$ до 0.5.
+
+```{r cat-spectral-h05}
+nclust <- 6
+h <- 0.5
+W <- kernlab::kernelMatrix(function(x, y) exp(-sum((x-y)^2) / (2*h^2)),
+                           cat.plot |> as.matrix())
+diag(W) <- 0
+
+L <- diag(rowSums(W)) - W
+
+eig <- eigen(L, symmetric = TRUE)
+rev(eig$values)[1:(nclust+3)]  
+n <- ncol(eig$vectors)
+U <- eig$vectors[, n:(n-nclust+1)]
+
+plot(rev(eig$values)[1:(nclust+5)])
+
+set.seed(42)
+km <- kmeans(U, centers=nclust, nstart=25)
+
+# Проекция всех шести координат на плоскость
+# То есть в качестве осей рассмотрим такие линейные комбинации новых признаков U
+phi <- pi * (0:(nclust-1)) / nclust
+plot(U %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, pch=16)
+plot(cat.plot, col=km$cluster)
+```
+
+Скачок не такой резкий, точки расползаются, но кластеризация ещё работает.
+
+Увеличим $h$ до 0.7.
+
+```{r cat-spectral-h07}
+nclust <- 6
+h <- 0.7
+W <- kernlab::kernelMatrix(function(x, y) exp(-sum((x-y)^2) / (2*h^2)),
+                           cat.plot |> as.matrix())
+diag(W) <- 0
+
+L <- diag(rowSums(W)) - W
+
+eig <- eigen(L, symmetric = TRUE)
+rev(eig$values)[1:(nclust+3)]  
+n <- ncol(eig$vectors)
+U <- eig$vectors[, n:(n-nclust+1)]
+
+plot(rev(eig$values)[1:(nclust+5)])
+
+set.seed(42)
+km <- kmeans(U, centers=nclust, nstart=25)
+
+# Проекция всех шести координат на плоскость
+# То есть в качестве осей рассмотрим такие линейные комбинации новых признаков U
+phi <- pi * (0:(nclust-1)) / nclust
+plot(U %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, pch=16)
+plot(cat.plot, col=km$cluster)
+```
+
+Скачок после 6ого числа всё ещё есть, но kmeans уже отрабатывает хуже. Правый глаз слился с усами, зато разделились уши.
+
+Есть небольшой скачок после 3его с.ч., поэтому попробуем выбрать 3 кластера.
+
+```{r}
+nclust <- 3
+U <- eig$vectors[, n:(n-nclust+1)]
+set.seed(42)
+km <- kmeans(U, centers=nclust, nstart=25)
+
+# Проекция всех шести координат на плоскость
+# То есть в качестве осей рассмотрим такие линейные комбинации новых признаков U
+phi <- pi * (0:(nclust-1)) / nclust
+plot(U %*% cbind(cos(phi), sin(phi)), asp=1, col=km$cluster, pch=16)
+plot(cat.plot, col=km$cluster)
+```
+
+В каждом кластере всё ещё целые части рисунка, определённый смысл сохраняется.
+
+

@@ -529,11 +529,9 @@ spectral_clust <- specc(
   diabetes.log.scaled,
   centers = 2,
   kernel = "rbfdot",
-  kpar = "automatic"
+  kpar = list(sigma=3)
 )
-```
 
-```{r spectral-matrix, eval=FALSE, include=FALSE}
 # X — та же матрица, которую передавали в specc()
 W <- kernlab::kernelMatrix(spectral_clust@kernelf, 
                            diabetes.log.scaled)
@@ -545,8 +543,9 @@ L <- diag(1, nrow(W)) - diag(d) %*% W %*% diag(d)
 
 # Два собственных вектора для двух кластеров
 eig <- eigen(L, symmetric = TRUE)
-U <- eig$vectors[, ncol(eig$vectors):(ncol(eig$vectors)-1), drop = FALSE]
-rev(eig$values)[1:2]  # собственные значения
+U <- eig$vectors[, ncol(eig$vectors):(ncol(eig$vectors)-8), drop = FALSE]
+rev(eig$values)[1:8]  # собственные значения
+plot(rev(eig$values)[1:10])
 head(U)          # элементы собственных векторов
 
 # Координаты, которые specc() передаёт в k-means
@@ -588,3 +587,5 @@ accuracy_comparison <- data.frame(
 
 knitr::kable(accuracy_comparison, col.names = c("Метод", "Accuracy"), digits = 3)
 ```
+
+
